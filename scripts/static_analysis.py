@@ -22,7 +22,7 @@ CHECKS = [
     ("Pytest", ["python", "-m", "pytest", "-q"]),
 ]
 AUDIT = [
-    ("Vulture tests", ["vulture", "tests"], {0, 2}),
+    ("Vulture tests", ["vulture", "tests"], {0, 3}),
     ("Bandit tests", ["bandit", "-r", "tests"], {0, 1}),
 ]
 

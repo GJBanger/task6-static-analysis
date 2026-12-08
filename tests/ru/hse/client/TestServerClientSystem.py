@@ -3,6 +3,7 @@ import time
 import socket
 import shutil
 import pytest
+import requests
 from subprocess import Popen, PIPE, TimeoutExpired
 from pathlib import Path
 from uuid import uuid4
@@ -10,15 +11,25 @@ from uuid import uuid4
 from ru.hse.client.Client import Client
 
 
-def _wait_port(host: str, port: int, timeout_s: float = 10.0) -> None:
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _wait_server(process, url: str, timeout_s: float = 15.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f"Java server exited with code {process.returncode}")
         try:
-            with socket.create_connection((host, port), timeout=0.3):
+            response = requests.get(url, timeout=0.5)
+            if response.ok and response.text.startswith("Server is online."):
                 return
-        except OSError:
-            time.sleep(0.1)
-    raise RuntimeError(f"Server did not start on {host}:{port} within {timeout_s}s")
+        except requests.RequestException:
+            pass
+        time.sleep(0.1)
+    raise RuntimeError(f"Java server is not ready at {url}")
 
 
 class TestServerClientSystem:
@@ -26,7 +37,7 @@ class TestServerClientSystem:
     def server_for_tests(self):
         server_url = os.getenv("SERVER_URL")
         if server_url:
-            yield "external-server"
+            yield server_url
             return
 
         project_root = Path(__file__).resolve().parents[4]
@@ -36,8 +47,10 @@ class TestServerClientSystem:
         java = shutil.which("java")
         if java is None:
             raise RuntimeError("Java is required for system tests")
+        port = _free_port()
+        url = f"http://127.0.0.1:{port}"
         process = Popen(
-            [java, "-jar", jar_path.name],
+            [java, "-jar", jar_path.name, str(port)],
             cwd=str(server_dir),
             stdin=PIPE,
             stdout=PIPE,
@@ -45,8 +58,8 @@ class TestServerClientSystem:
             text=True,
         )
         try:
-            _wait_port("127.0.0.1", 7000, timeout_s=12)
-            yield "local-server"
+            _wait_server(process, url)
+            yield url
         finally:
             if process.stdin and process.poll() is None:
                 try:
@@ -67,8 +80,9 @@ class TestServerClientSystem:
                 if stream is not None:
                     stream.close()
 
-    def setup_method(self):
-        self.client = Client(os.getenv("SERVER_URL", "http://localhost:7000"), None)
+    @pytest.fixture(autouse=True)
+    def client_for_test(self, server_for_tests):
+        self.client = Client(server_for_tests, None)
 
     def test_client_register_success(self):
         #arrange
